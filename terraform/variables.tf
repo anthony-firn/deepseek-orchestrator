@@ -1,77 +1,75 @@
-############################################
-#  DeepSeek Orchestrator – variables.tf
-############################################
-
 variable "project" {
-  description = "Project prefix used in names/tags for all resources."
+  description = "Prefix for resource names and the Project tag."
   type        = string
   default     = "deepseek-orchestrator"
 }
 
 variable "aws_region" {
-  description = "AWS region to deploy GPU infrastructure in."
+  description = "AWS region to deploy into."
   type        = string
   default     = "us-east-1"
 }
 
-# ──────────────────────────────────────────
-#  Networking
-# ──────────────────────────────────────────
+variable "extra_tags" {
+  description = "Extra tags applied to every resource, such as owner or cost center."
+  type        = map(string)
+  default     = {}
+}
+
+# Network
+
 variable "vpc_cidr" {
-  description = "CIDR block for the project VPC."
+  description = "CIDR block for the VPC."
   type        = string
   default     = "10.0.0.0/16"
 }
 
 variable "subnet_cidr" {
-  description = "CIDR block for the public subnet (GPU instance lives here)."
+  description = "CIDR block for the public subnet."
   type        = string
   default     = "10.0.1.0/24"
 }
 
 variable "ssh_ingress_cidrs" {
-  description = "CIDR blocks allowed to SSH to the GPU instance (tighten for prod!)."
+  description = "CIDR blocks allowed to SSH in. Empty (the default) opens no SSH port; use Session Manager instead."
   type        = list(string)
-  default     = ["0.0.0.0/0"]
+  default     = []
 }
 
-# ──────────────────────────────────────────
-#  EC2 / GPU host
-# ──────────────────────────────────────────
+variable "inference_ingress_cidrs" {
+  description = "CIDR blocks allowed to reach the vLLM API directly. Empty (the default) keeps it private; use Session Manager port forwarding."
+  type        = list(string)
+  default     = []
+}
+
+variable "inference_port" {
+  description = "Port the vLLM server listens on."
+  type        = number
+  default     = 8000
+}
+
+# Instance
+
 variable "instance_type" {
-  description = <<EOF
-EC2 GPU instance type for training/serving.
-For heavy workloads use p5.48xlarge (H100); cheaper options include p4d.24xlarge (A100) or g5.12xlarge (A10G) for smaller models.
-EOF
+  description = "GPU instance type. g5.2xlarge (one 24 GB A10G) serves the 7B and 8B distilled models; use g5.12xlarge (4x A10G) for 14B and 32B."
   type        = string
-  default     = "p5.48xlarge"
+  default     = "g5.2xlarge"
 }
 
 variable "root_volume_gb" {
-  description = "Size (GiB) of the root EBS volume attached to the instance."
+  description = "Root volume size in GiB; model weights are downloaded here."
   type        = number
-  default     = 500
+  default     = 200
 }
 
 variable "key_pair_name" {
-  description = "Name of an **existing** EC2 key‑pair for SSH access."
+  description = "Optional existing EC2 key pair for SSH. Leave null to use Session Manager only."
   type        = string
+  default     = null
 }
 
-# ──────────────────────────────────────────
-#  AMI selection
-# ──────────────────────────────────────────
 variable "ami_name_filter" {
-  description = "Name filter for AWS Deep Learning AMI (override if you have a custom AMI)."
+  description = "Name filter for the AWS Deep Learning AMI."
   type        = string
-  default     = "Deep Learning AMI GPU PyTorch 2.1.0*Ubuntu 22.04*"
-}
-
-# ──────────────────────────────────────────
-#  Tags (optional bells & whistles)
-# ──────────────────────────────────────────
-variable "extra_tags" {
-  description = "Map of extra tags applied to all resources (e.g., cost‑center, owner)."
-  type        = map(string)
-  default     = {}
+  default     = "Deep Learning OSS Nvidia Driver AMI GPU PyTorch * (Ubuntu 22.04) *"
 }

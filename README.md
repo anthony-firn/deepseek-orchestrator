@@ -1,125 +1,97 @@
 [![CI](https://github.com/anthony-firn/deepseek-orchestrator/actions/workflows/test.yml/badge.svg)](https://github.com/anthony-firn/deepseek-orchestrator/actions/workflows/test.yml)
 
-# DeepSeek Orchestrator
+# DeepSeek Orchestrator
 
-> **DeepSeek Orchestrator** is an open‑source framework for fine‑tuning, distilling, and serving DeepSeek‑R models (671 B and distilled variants) on‑demand.  
-> It combines **Terraform** (infrastructure‑as‑code), **vLLM** (fast inference), and a GitHub **CI/CD** pipeline with aggressive caching and cost‑controls (spot, hibernation).
+Run a DeepSeek-R1 distilled model on your own AWS GPU instance with [vLLM](https://docs.vllm.ai/), reach it
+privately, and stop paying for the GPU when nobody is using it.
 
----
+- **Terraform** creates one GPU instance on the AWS Deep Learning AMI in its own VPC. No ports are open by
+  default: you connect through AWS Session Manager, including port forwarding to the API. IMDSv2 is required
+  and the root volume is encrypted.
+- **`scripts/deploy_model.sh`** starts vLLM's OpenAI-compatible server for any Hugging Face model ID or local
+  path, sharded across every GPU on the machine.
+- **`scripts/idle_shutdown.sh`** stops the instance after 30 minutes without requests, using vLLM's own
+  request metrics. The disk and downloaded weights stay, so starting it again is quick.
 
-## ✨ Features
+## Status
 
-| Category       | Highlights                                                                                 |
-| -------------- | ------------------------------------------------------------------------------------------ |
-| **Training**   | QLoRA / full‑parameter fine‑tuning via [DeepSeek‑671B‑SFT‑Guide](https://github.com/ScienceOne-AI/DeepSeek-671B-SFT-Guide) |
-| **Distillation** | KL‑style student models (70 B / 7 B) with `scripts/distill_model.sh`                        |
-| **Serving**    | vLLM OpenAI‑compatible endpoint, tensor‑parallel, autoscaling                              |
-| **Cost**       | EC2 hibernation, spot instances, idle watchdog                                             |
-| **IaC**        | Terraform modules for VPC, GPU, storage; provider/module caching                           |
-| **CI/CD**      | GitHub Actions workflow with pip + Terraform caches, conditional `plan`, test badge        |
+The Terraform is formatted and validated, and the scripts are shellchecked and unit-tested in CI with stand-ins
+for the GPU and the vLLM metrics endpoint. A full deployment on AWS is not part of CI; run the optional live
+test below against your own instance.
 
----
+An earlier version of this repository also sketched fine-tuning the full 671B model and distilling it into
+smaller ones. Those scripts were never run, depended on code outside the repository, and fine-tuning a 671B
+model needs a multi-node cluster rather than one instance, so they were removed.
 
-## 🗂️ Project Tree (abridged)
+## Use it
 
-```text
-deepseek-orchestrator/
-├── .github/
-│   └── workflows/test.yml    # CI pipeline
-├── terraform/                # root module + env overrides
-├── scripts/                  # setup, train, distill, deploy
-├── configs/                  # YAML configs for training/serving
-├── tests/                    # unit + integration tests
-└── docs/                     # architecture & usage docs
-```
-
----
-
-## 🚀 Quick Start
-
-### 1 · Clone & enter
+You need Terraform 1.4+, the AWS CLI with the
+[Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html),
+and GPU quota for the instance type in your account.
 
 ```bash
-git clone https://github.com/anthony-firn/deepseek-orchestrator.git
-cd deepseek-orchestrator
-```
-
-### 2 · Add CI secret **`CI_TFVARS`**
-
-<details><summary>Example `CI_TFVARS` content</summary>
-
-```hcl
-key_pair_name = "my-ssh-key"
-aws_region    = "us-east-1"
-vpc_cidr      = "10.0.0.0/16"
-subnet_cidr   = "10.0.1.0/24"
-```
-</details>
-
-*Go to GitHub → Settings → Secrets → Actions → New repository secret → `CI_TFVARS`.*
-
-### 3 · Push & watch CI
-
-The CI pipeline will:
-
-1. Cache Python dependencies & Terraform plugins/modules  
-2. Run unit tests  
-3. Auto‑format Terraform (`terraform fmt`)  
-4. Write `terraform/ci.tfvars` from `CI_TFVARS`  
-5. Run `terraform validate` & `terraform plan -var-file=ci.tfvars` (skipped with warning if secret absent)  
-6. Optionally, run live inference tests if `VLLM_ENDPOINT_URL` is set
-
-### 4 · Provision Dev Environment
-
-```bash
-cd terraform/environments/dev
+cd terraform
+cp example.tfvars terraform.tfvars        # optional: region, instance type, tags
 terraform init
-terraform apply -var-file=../../example.dev.tfvars
+terraform apply
+$(terraform output -raw session_command)  # a shell on the instance
 ```
 
-### 5 · Fine‑Tune & Serve
+On the instance:
 
 ```bash
-ssh ubuntu@<gpu-ip>           # or use SSM Session Manager
-./scripts/setup_env.sh
-./scripts/train_model.sh      # fine‑tune 671 B
-./scripts/distill_model.sh    # optional student models
-./scripts/deploy_model.sh     # launch vLLM server on :8000
+git clone https://github.com/anthony-firn/deepseek-orchestrator /opt/deepseek-orchestrator
+cd /opt/deepseek-orchestrator
+python3 -m venv ~/vllm && . ~/vllm/bin/activate && pip install vllm
+./scripts/deploy_model.sh                                            # DeepSeek-R1-Distill-Qwen-7B
+echo '* * * * * /opt/deepseek-orchestrator/scripts/idle_shutdown.sh' | sudo crontab -
 ```
 
----
+From your computer, forward the API and call it:
 
-## 🧪 Testing Matrix
+```bash
+$(terraform -chdir=terraform output -raw port_forward_command)
+curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model": "deepseek-r1", "messages": [{"role": "user", "content": "Why is the sky blue?"}]}'
+```
 
-| Layer               | Location                                           |
-| ------------------- | -------------------------------------------------- |
-| **Unit tests**      | `tests/unit/*`  (pytest)                           |
-| **Terraform fmt**   | Auto‑format in CI                                 |
-| **Terraform plan**  | CI when `CI_TFVARS` present                        |
-| **Live inference**  | CI when `VLLM_ENDPOINT_URL` present                |
+`terraform destroy` removes everything when you are done.
 
----
+### Choosing a model and instance
 
-## 📊 Monitoring & Cost Controls
+| Model | Instance | GPUs |
+| --- | --- | --- |
+| `deepseek-ai/DeepSeek-R1-Distill-Qwen-7B` (default), `-Llama-8B` | `g5.2xlarge` (default) | 1x A10G, 24 GB |
+| `deepseek-ai/DeepSeek-R1-Distill-Qwen-14B`, `-Qwen-32B` | `g5.12xlarge` | 4x A10G, 96 GB |
 
-* AWS CloudWatch dashboards & alarms (CPU, GPU, VRAM)  
-* Idle watchdog (`scripts/monitor_resources.sh`) that hibernates after inactivity  
-* Spot instances & hibernation flag in Terraform modules  
+Set `MODEL` and the Terraform `instance_type` to match. The full 671B DeepSeek-R1 does not fit on these
+instances. If `terraform plan` cannot find an AMI, list the current Deep Learning AMI names with
+`aws ec2 describe-images --owners amazon --filters 'Name=name,Values=Deep Learning*Ubuntu 22.04*'` and set
+`ami_name_filter`.
 
----
+### Script settings
 
-## 🤝 Contributing
+| Variable | Default | |
+| --- | --- | --- |
+| `MODEL` | `deepseek-ai/DeepSeek-R1-Distill-Qwen-7B` | Hugging Face ID or local path |
+| `SERVED_MODEL_NAME` | `deepseek-r1` | the `model` value clients send |
+| `HOST`, `PORT` | `127.0.0.1`, `8000` | keep `127.0.0.1` when using port forwarding |
+| `TENSOR_PARALLEL` | every GPU `nvidia-smi` lists | |
+| `MAX_MODEL_LEN` | `16384` | lower it if the model does not fit |
+| `IDLE_MINUTES` | `30` | for `idle_shutdown.sh` |
 
-1. Fork → feature branch → PR  
-2. Run `pre-commit` (Black, Flake8, Terraform fmt)  
-3. Ensure CI passes before merging  
+Arguments after `deploy_model.sh` go straight to `vllm serve`. While `/var/tmp/deepseek-keepalive` exists,
+`idle_shutdown.sh` leaves the instance running; an unreachable server counts as idle, so a crashed server does
+not keep the GPU billed.
 
----
+## Tests
 
-## 📜 License
+```bash
+pip install -r requirements-dev.txt
+pytest                                                 # scripts, plus Terraform fmt/validate if installed
+VLLM_ENDPOINT_URL=http://localhost:8000 pytest tests/integration   # against a running server
+```
 
-MIT License. See [LICENSE](LICENSE) for details.
+## License
 
----
-
-*DeepSeek is a trademark of its respective owners; this repository is community‑maintained.*
+MIT. See [LICENSE](LICENSE). DeepSeek is a trademark of its owners; this project is not affiliated with them.

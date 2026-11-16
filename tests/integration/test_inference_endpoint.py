@@ -1,32 +1,31 @@
-"""
-Integration test: ping a running vLLM /deploy_model.sh endpoint.
+"""Optional live check against a running server.
 
-By default, the test is skipped unless the environment variable
-  VLLM_ENDPOINT_URL  (e.g. http://localhost:8000) is set in CI or locally.
+Skipped unless VLLM_ENDPOINT_URL is set, for example after
+`terraform output -raw port_forward_command` and `scripts/deploy_model.sh`:
 
-You can expose the endpoint in GitHub Actions by running deploy_model.sh
-in the background in a service container or self‑hosted runner.
+    VLLM_ENDPOINT_URL=http://localhost:8000 pytest tests/integration
 """
-import os, json, pytest, requests
+import json
+import os
+import urllib.request
+
+import pytest
 
 ENDPOINT = os.getenv("VLLM_ENDPOINT_URL")
+MODEL = os.getenv("SERVED_MODEL_NAME", "deepseek-r1")
 
-pytestmark = pytest.mark.skipif(
-    ENDPOINT is None,
-    reason="VLLM_ENDPOINT_URL env var not set – skipping live inference test",
-)
+pytestmark = pytest.mark.skipif(ENDPOINT is None, reason="VLLM_ENDPOINT_URL not set")
 
-def test_basic_completion():
-    url = f"{ENDPOINT.rstrip('/')}/v1/chat/completions"
-    payload = {
-        "model": "test-model",
-        "messages": [{"role": "user", "content": "ping"}],
-        "max_tokens": 8,
+
+def test_chat_completion():
+    body = json.dumps({
+        "model": MODEL,
+        "messages": [{"role": "user", "content": "What is 2 + 2? Answer with a number."}],
+        "max_tokens": 512,
         "temperature": 0.0,
-    }
-    r = requests.post(url, json=payload, timeout=15)
-    assert r.status_code == 200, f"status {r.status_code}: {r.text[:200]}"
-
-    data = r.json()
-    assert "choices" in data
-    assert data["choices"][0]["message"]["content"], "empty completion"
+    }).encode()
+    request = urllib.request.Request(f"{ENDPOINT.rstrip('/')}/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        data = json.load(response)
+    assert data["choices"][0]["message"]["content"].strip()
